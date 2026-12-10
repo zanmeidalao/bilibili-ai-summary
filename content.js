@@ -20,6 +20,7 @@
   const AI_KEY = 'biliAiSummaryAiEnabled'; // 是否自动发送到右侧 AI 标签页
   const PROMPT_KEY = 'biliAiSummaryAiPrompt'; // 旧版单提示词（仅用于迁移）
   const PROMPTS_KEY = 'biliAiSummaryPrompts'; // 提示词数组：[{id,name,text,builtin,active}]
+  const MD_PROMPT_KEY = 'biliAiSummaryMdIncludePrompt'; // 导出 Markdown 时是否在文档开头附加当前提示词
   const LAN_KEY = 'biliAiSummaryLan'; // 字幕语言：'auto' 或具体语言代码
   const QN_KEY = 'biliAiSummaryQn'; // 下载清晰度：16/32/64/80（默认 64=720p，体积小且够清晰）
   const DL_SAVE_KEY = 'biliAiSummaryDlSaveMode'; // 下载位置：'ask'（每次询问）| 'default'（默认下载文件夹）
@@ -199,6 +200,17 @@
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.set({ [AI_KEY]: aiEnabled });
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  let mdIncludePrompt = false;
+  function getMdIncludePrompt() { return mdIncludePrompt; }
+  function setMdIncludePrompt(value) {
+    mdIncludePrompt = !!value;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ [MD_PROMPT_KEY]: mdIncludePrompt });
       }
     } catch (e) { /* ignore */ }
   }
@@ -535,6 +547,8 @@
     .panel .p-actions { display: flex; gap: 8px; margin-bottom: 14px; }
     .panel .p-copy { flex: 1; height: 38px; border: none; border-radius: 9px; background: linear-gradient(135deg,#fb7299,#e85b8f); color: #fff; font-size: 14px; cursor: pointer; }
     .panel .p-copy:active { filter: brightness(.96); }
+    .panel .p-md { flex: 1; height: 38px; border: 1px solid #fb7299; border-radius: 9px; background: #fff; color: #fb7299; font-size: 13px; cursor: pointer; }
+    .panel .p-md:active { background: #fff5f8; }
     .panel .p-dl { flex: 1; height: 38px; border: 1px solid #fb7299; border-radius: 9px; background: #fff; color: #fb7299; font-size: 14px; cursor: pointer; }
     .panel .p-dl:active { background: #fff5f8; }
     .panel .p-group { margin-bottom: 14px; }
@@ -668,6 +682,7 @@
     <div class="p-title"></div>
     <div class="p-actions">
       <button class="p-copy">复制字幕</button>
+      <button class="p-md">下载 MD</button>
       <button class="p-dl">下载视频</button>
     </div>
     <div class="p-group">
@@ -681,6 +696,10 @@
     <div class="p-row">
       <span class="p-label">发送到右侧 AI</span>
       <span class="switch" data-switch="ai"><span class="knob"></span></span>
+    </div>
+    <div class="p-row">
+      <span class="p-label">MD 开头附加当前提示词</span>
+      <span class="switch" data-switch="mdPrompt" title="下载 Markdown 时，将当前提示词放在文档开头"><span class="knob"></span></span>
     </div>
     <div class="p-row">
       <span class="p-label">AI 模型</span>
@@ -741,11 +760,13 @@
   const pBv = panel.querySelector('.p-bv');
   const pTitle = panel.querySelector('.p-title');
   const pCopy = panel.querySelector('.p-copy');
+  const pMd = panel.querySelector('.p-md');
   const pDl = panel.querySelector('.p-dl');
   const pClose = panel.querySelector('.p-close');
   const segMode = panel.querySelector('[data-seg="mode"]');
   const ddConvo = panel.querySelector('[data-dd="convo"]');
   const switchAi = panel.querySelector('[data-switch="ai"]');
+  const switchMdPrompt = panel.querySelector('[data-switch="mdPrompt"]');
   const ddAiSite = panel.querySelector('[data-dd="aiSite"]');
   const ddLan = panel.querySelector('[data-dd="lan"]');
   const ddQn = panel.querySelector('[data-dd="qn"]');
@@ -969,6 +990,7 @@
     segMode.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.getAttribute('data-v') === getMode()));
     if (convoDd) convoDd.render();
     switchAi.classList.toggle('on', getAiEnabled());
+    switchMdPrompt.classList.toggle('on', getMdIncludePrompt());
     if (aiSiteDd) aiSiteDd.render();
     if (lanDd) lanDd.render();
     if (qnDd) qnDd.render();
@@ -1007,6 +1029,7 @@
   }
 
   pCopy.addEventListener('click', async (e) => { e.stopPropagation(); hidePanel(); await onMainClick(); });
+  pMd.addEventListener('click', async (e) => { e.stopPropagation(); hidePanel(); await onDownloadMarkdown(); });
   pDl.addEventListener('click', async (e) => { e.stopPropagation(); hidePanel(); await onDownloadVideo(); });
   pClose.addEventListener('click', (e) => { e.stopPropagation(); hidePanel(); });
 
@@ -1019,6 +1042,12 @@
     e.stopPropagation();
     setAiEnabled(!getAiEnabled()); updateModeUI();
     showToast('发送到右侧 AI：' + (getAiEnabled() ? '已开启' : '已关闭'), 'ok');
+  });
+  switchMdPrompt.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMdIncludePrompt(!getMdIncludePrompt());
+    updateModeUI();
+    showToast('MD 开头附加当前提示词：' + (getMdIncludePrompt() ? '已开启' : '已关闭'), 'ok');
   });
   pManage.addEventListener('click', (e) => { e.stopPropagation(); hidePanel(); openSettings(); });
 
@@ -1362,6 +1391,80 @@
   window.addEventListener('focus', onTabReturned);
 
   // ===================== 主流程 =====================
+  async function getMarkdownDocument() {
+    const info = getVideoInfo();
+    if (!info.bvid) throw new Error('视频无字幕或识别失败，请刷新重试');
+
+    const pi = await getPlayerAiVisible({ allowOpen: true });
+    const aiAllowed = pi.ok ? pi.showsAi : false;
+    const res = await sendMessage({
+      type: 'GET_SUBTITLE',
+      info,
+      lan: getLan(),
+      lanDoc: lanDocCache[getLan()] || getLan(),
+      aiAllowed
+    }, 30000);
+    if (!res || !res.ok) throw new Error((res && res.error) || '请求失败');
+
+    const result = res.result;
+    const title = String(result.title || document.title || result.bvid || 'B站视频')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim();
+    const subtitleLines = result.body
+      .map((entry) => {
+        const content = String(entry.content || '').replace(/\s+/g, ' ').trim();
+        if (!content) return '';
+        const escapedContent = content.replace(/([\\`*_{}\[\]()#+.!|>~-])/g, '\\$1');
+        return `- **${fmtTS(entry.from)}** ${escapedContent}`;
+      })
+      .filter(Boolean);
+    if (!subtitleLines.length) throw new Error('字幕内容为空');
+
+    const markdown = [];
+    const activePrompt = getActivePrompt();
+    if (getMdIncludePrompt() && activePrompt && activePrompt.text.trim()) {
+      markdown.push(activePrompt.text.trim(), '', '---', '');
+    }
+    markdown.push(
+      `# ${title}`,
+      '',
+      `- 视频：https://www.bilibili.com/video/${result.bvid}`,
+      `- 字幕语言：${result.lang || result.lan || '未知'}`,
+      '',
+      '## 字幕',
+      '',
+      ...subtitleLines,
+      ''
+    );
+    return {
+      markdown: markdown.join('\n'),
+      filename: `${sanitizeName(title)}.md`,
+      subtitleCount: subtitleLines.length
+    };
+  }
+
+  async function onDownloadMarkdown() {
+    showToast('正在获取字幕…');
+    positionToast();
+    try {
+      const doc = await getMarkdownDocument();
+      const blob = new Blob([doc.markdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = doc.filename;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 60000);
+      showToast(`已下载 Markdown（${doc.subtitleCount} 条字幕）`, 'ok');
+    } catch (e) {
+      console.error('[字幕助手] Markdown 下载失败', e);
+      showToast('Markdown 下载失败：' + (e && e.message ? e.message : e), 'err');
+    }
+  }
+
   async function onMainClick() {
     try { btn.blur(); } catch (e) { /* ignore */ }
     hidePanel();
@@ -1488,10 +1591,11 @@
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get(
-          [STORAGE_KEY, AI_KEY, PROMPTS_KEY, PROMPT_KEY, LAN_KEY, QN_KEY, LAN_DOC_KEY, AI_SITE_KEY, AI_CONVO_KEY],
+          [STORAGE_KEY, AI_KEY, PROMPTS_KEY, PROMPT_KEY, MD_PROMPT_KEY, LAN_KEY, QN_KEY, LAN_DOC_KEY, AI_SITE_KEY, AI_CONVO_KEY],
           (res) => {
             if (res && res[STORAGE_KEY] && MODE_LABEL[res[STORAGE_KEY]]) copyMode = res[STORAGE_KEY];
             if (res && typeof res[AI_KEY] === 'boolean') aiEnabled = res[AI_KEY];
+            if (res && typeof res[MD_PROMPT_KEY] === 'boolean') mdIncludePrompt = res[MD_PROMPT_KEY];
             if (res && Array.isArray(res[PROMPTS_KEY]) && res[PROMPTS_KEY].length) {
               prompts = res[PROMPTS_KEY].map(normPrompt);
             } else if (res && res[PROMPT_KEY] != null) {
@@ -1514,6 +1618,7 @@
           if (area !== 'local') return;
           if (changes[STORAGE_KEY]) { const v = changes[STORAGE_KEY].newValue; if (v && MODE_LABEL[v]) { copyMode = v; updateModeUI(); } }
           if (changes[AI_KEY]) { aiEnabled = !!changes[AI_KEY].newValue; updateModeUI(); }
+          if (changes[MD_PROMPT_KEY]) { mdIncludePrompt = !!changes[MD_PROMPT_KEY].newValue; updateModeUI(); }
           if (changes[PROMPTS_KEY]) {
             const arr = changes[PROMPTS_KEY].newValue;
             if (Array.isArray(arr) && arr.length) prompts = arr.map(normPrompt);
